@@ -248,6 +248,7 @@
   }
 
   function hideLabels(restoreFocus) {
+    clearDirHints();
     if (container) {
       container.remove();
       container = null;
@@ -306,7 +307,7 @@
     }
   }
 
-  const DIR_CLASSES = ["hotkey-label-dir-up", "hotkey-label-dir-down", "hotkey-label-dir-left", "hotkey-label-dir-right"];
+  let dirHints = [];
 
   function updateSelection() {
     for (let i = 0; i < filtered.length; i++) {
@@ -316,21 +317,35 @@
       } else {
         label.classList.remove("hotkey-label-selected");
       }
-      for (const cls of DIR_CLASSES) label.classList.remove(cls);
     }
     updateDirectionHints();
     updateHighlight();
   }
 
+  function clearDirHints() {
+    for (const el of dirHints) el.remove();
+    dirHints = [];
+  }
+
   function updateDirectionHints() {
-    if (filtered.length < 2) return;
+    clearDirHints();
+    if (filtered.length < 2 || !container) return;
     const directions = ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"];
-    const classes = DIR_CLASSES;
-    for (let d = 0; d < 4; d++) {
-      const idx = findNearest(directions[d]);
-      if (idx !== selectedIdx && filtered[idx]) {
-        filtered[idx].labelEl.classList.add(classes[d]);
-      }
+    const shown = new Set();
+    for (const dir of directions) {
+      const idx = findNearest(dir);
+      if (idx === selectedIdx || shown.has(idx)) continue;
+      shown.add(idx);
+      const item = filtered[idx];
+      const r = item.el.getBoundingClientRect();
+      const hint = document.createElement("div");
+      hint.className = "hotkey-dir-hint";
+      hint.style.left = (window.scrollX + r.left - 2) + "px";
+      hint.style.top = (window.scrollY + r.top - 2) + "px";
+      hint.style.width = (r.width + 4) + "px";
+      hint.style.height = (r.height + 4) + "px";
+      container.appendChild(hint);
+      dirHints.push(hint);
     }
   }
 
