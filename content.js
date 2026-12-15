@@ -1,5 +1,6 @@
 (function () {
   let active = false;
+  let activeMode = ""; // "links" or "elements"
   let typed = "";
   let items = [];
   let filtered = [];
@@ -11,6 +12,43 @@
 
   function stripDiacritics(s) {
     return s.normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/đ/g, "d").replace(/Đ/g, "D");
+  }
+
+  function getScrollTarget() {
+    // Some sites scroll a container div instead of the document
+    // Find the largest scrollable element
+    let best = null;
+    let bestArea = 0;
+    const candidates = document.querySelectorAll("main, [role='main'], [class*='scroll'], [class*='content'], [class*='chat'], [class*='feed']");
+    for (const el of candidates) {
+      if (el.scrollHeight > el.clientHeight + 10) {
+        const style = window.getComputedStyle(el);
+        const ov = style.overflowY;
+        if (ov === "auto" || ov === "scroll" || ov === "overlay") {
+          const area = el.clientWidth * el.clientHeight;
+          if (area > bestArea) {
+            bestArea = area;
+            best = el;
+          }
+        }
+      }
+    }
+    // Fallback: walk up from document center
+    if (!best) {
+      let el = document.elementFromPoint(window.innerWidth / 2, window.innerHeight / 2);
+      while (el && el !== document.body && el !== document.documentElement) {
+        if (el.scrollHeight > el.clientHeight + 10) {
+          const style = window.getComputedStyle(el);
+          const ov = style.overflowY;
+          if (ov === "auto" || ov === "scroll" || ov === "overlay") {
+            best = el;
+            break;
+          }
+        }
+        el = el.parentElement;
+      }
+    }
+    return best || document.documentElement;
   }
 
   function isInViewport(el) {
@@ -25,14 +63,10 @@
     return true;
   }
 
-  function getTargetElements() {
+  function getLinkElements() {
     const selectors = [
       'a[href]',
-      'input[type="search"]', 'input[type="text"]', 'input:not([type])',
-      'input[type="url"]', 'input[type="email"]',
-      'textarea', '[role="searchbox"]', '[role="search"] input',
-      '[contenteditable="true"]',
-      'button', 'select',
+      'button', 'input[type="submit"]', 'input[type="button"]', 'select',
       '[role="button"]', '[role="link"]', '[role="tab"]',
       '[onclick]', '[tabindex]'
     ];
@@ -44,8 +78,28 @@
     return visible;
   }
 
+  function getInputElements() {
+    const selectors = [
+      'input[type="search"]', 'input[type="text"]', 'input:not([type])',
+      'input[type="url"]', 'input[type="email"]', 'input[type="password"]',
+      'input[type="number"]', 'input[type="tel"]',
+      'textarea', '[role="searchbox"]', '[role="search"] input',
+      '[contenteditable="true"]',
+      'img'
+    ];
+    const all = document.querySelectorAll(selectors.join(","));
+    const visible = [];
+    for (const el of all) {
+      if (isInViewport(el)) visible.push(el);
+    }
+    return visible;
+  }
+
   function getElementText(el) {
     const tag = el.tagName;
+    if (tag === "IMG") {
+      return el.alt || el.title || el.getAttribute("aria-label") || "image";
+    }
     if (tag === "INPUT" || tag === "TEXTAREA") {
       return el.placeholder || el.getAttribute("aria-label") || el.name || el.type || "";
     }
@@ -208,9 +262,10 @@
       + escapeHtml(getDisplayText(after, 25));
   }
 
-  function showLabels() {
-    const elements = getTargetElements();
+  function showLabels(mode) {
+    const elements = mode === "elements" ? getInputElements() : getLinkElements();
     if (elements.length === 0) return;
+    activeMode = mode;
 
     items = buildItems(elements);
     if (items.length === 0) return;
@@ -260,6 +315,7 @@
     filtered = [];
     selectedIdx = 0;
     active = false;
+    activeMode = "";
     typed = "";
     inputDisplay = null;
     highlightOverlay = null;
@@ -384,6 +440,13 @@
     hideLabels();
     if (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.contentEditable === "true" || el.getAttribute("role") === "searchbox") {
       el.focus();
+    } else if (el.tagName === "IMG") {
+      const parentLink = el.closest("a[href]");
+      if (parentLink) {
+        parentLink.click();
+      } else {
+        el.click();
+      }
     } else {
       el.click();
     }
@@ -471,6 +534,8 @@
 
   let altPressTime = 0;
   let altWasCombo = false;
+  let ctrlPressTime = 0;
+  let ctrlWasCombo = false;
   let windowBlurred = false;
 
   window.addEventListener("blur", function () {
@@ -485,8 +550,29 @@
       return;
     }
 
+    if (e.key === "Control") {
+      ctrlPressTime = Date.now();
+      ctrlWasCombo = false;
+      windowBlurred = false;
+      return;
+    }
+
     if (e.altKey || altPressTime > 0) {
       altWasCombo = true;
+    }
+
+    if (e.ctrlKey || ctrlPressTime > 0) {
+      ctrlWasCombo = true;
+    }
+
+    // Ctrl + Up/Down = scroll page (or scrollable container)
+    if (ctrlPressTime > 0 && !active && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+      e.preventDefault();
+      e.stopPropagation();
+      const amount = e.key === "ArrowDown" ? 300 : -300;
+      const target = getScrollTarget();
+      target.scrollBy({ top: amount, behavior: "smooth" });
+      return;
     }
 
     if (!active) return;
@@ -553,11 +639,109 @@
         if (active) {
           hideLabels(true);
         } else {
-          showLabels();
+          showLabels("links");
         }
       }
       altWasCombo = false;
       windowBlurred = false;
     }
+
+    if (e.key === "Control") {
+      const duration = Date.now() - ctrlPressTime;
+      ctrlPressTime = 0;
+      if (!ctrlWasCombo && !windowBlurred && duration < 400) {
+        if (active) {
+          hideLabels(true);
+        } else {
+          showLabels("elements");
+        }
+      }
+      ctrlWasCombo = false;
+      windowBlurred = false;
+    }
   }, true);
+  // Gamepad support
+  let gamepadActive = false;
+  let gamepadPrevButtons = {};
+  let gamepadPrevAxes = { lx: 0, ly: 0 };
+  const STICK_THRESHOLD = 0.5;
+  const STICK_DEAD = 0.2;
+
+  function pollGamepad() {
+    const gamepads = navigator.getGamepads ? navigator.getGamepads() : [];
+    let gp = null;
+    for (const g of gamepads) {
+      if (g && g.connected) { gp = g; break; }
+    }
+    if (!gp) {
+      gamepadActive = false;
+      requestAnimationFrame(pollGamepad);
+      return;
+    }
+    gamepadActive = true;
+
+    // Button helpers — fire on press (not held)
+    function pressed(idx) {
+      const now = gp.buttons[idx] && gp.buttons[idx].pressed;
+      const was = !!gamepadPrevButtons[idx];
+      gamepadPrevButtons[idx] = now;
+      return now && !was;
+    }
+
+    // Start (button 9) — toggle hotkeys
+    if (pressed(9)) {
+      if (active) { hideLabels(true); } else { showLabels("links"); }
+    }
+
+    if (active) {
+      // A (button 0) — activate
+      if (pressed(0)) {
+        if (filtered.length > 0 && filtered[selectedIdx]) {
+          activateElement(filtered[selectedIdx].el);
+        }
+      }
+      // B (button 1) — dismiss
+      if (pressed(1)) {
+        hideLabels(true);
+      }
+
+      // D-pad: up=12, down=13, left=14, right=15
+      if (pressed(12)) { selectedIdx = findNearest("ArrowUp"); updateSelection(); }
+      if (pressed(13)) { selectedIdx = findNearest("ArrowDown"); updateSelection(); }
+      if (pressed(14)) { selectedIdx = findNearest("ArrowLeft"); updateSelection(); }
+      if (pressed(15)) { selectedIdx = findNearest("ArrowRight"); updateSelection(); }
+
+      // Left stick navigation (with repeat guard)
+      const lx = gp.axes[0] || 0;
+      const ly = gp.axes[1] || 0;
+      const prevLx = gamepadPrevAxes.lx;
+      const prevLy = gamepadPrevAxes.ly;
+
+      if (Math.abs(lx) > STICK_THRESHOLD && Math.abs(prevLx) <= STICK_DEAD) {
+        selectedIdx = findNearest(lx > 0 ? "ArrowRight" : "ArrowLeft");
+        updateSelection();
+      }
+      if (Math.abs(ly) > STICK_THRESHOLD && Math.abs(prevLy) <= STICK_DEAD) {
+        selectedIdx = findNearest(ly > 0 ? "ArrowDown" : "ArrowUp");
+        updateSelection();
+      }
+      gamepadPrevAxes.lx = lx;
+      gamepadPrevAxes.ly = ly;
+    } else {
+      // Reset prev buttons tracking when not active
+      for (const k in gamepadPrevButtons) {
+        if (k !== "9") gamepadPrevButtons[k] = gp.buttons[k] && gp.buttons[k].pressed;
+      }
+      gamepadPrevAxes.lx = gp.axes[0] || 0;
+      gamepadPrevAxes.ly = gp.axes[1] || 0;
+    }
+
+    requestAnimationFrame(pollGamepad);
+  }
+
+  window.addEventListener("gamepadconnected", function () {
+    requestAnimationFrame(pollGamepad);
+  });
+  // Start polling immediately in case gamepad was already connected
+  requestAnimationFrame(pollGamepad);
 })();
